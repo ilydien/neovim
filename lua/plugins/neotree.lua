@@ -98,6 +98,39 @@ return {
     "nvim-tree/nvim-web-devicons",
   },
   opts = {
+    add_blank_line_at_top = true,
+
+    default_component_configs = {
+      indent = {
+        indent_size = 2,
+        padding = 1,
+        with_markers = true,
+        indent_marker = "│",
+        last_indent_marker = "└",
+        with_expanders = true,
+        expander_collapsed = "",
+        expander_expanded = "",
+        expander_highlight = "NeoTreeExpander",
+      },
+      icon = {
+        -- Ikon berwarna dari mini.icons
+        provider = function(icon, node)
+          local MiniIcons = require("mini.icons")
+          local name, hl
+          if node.type == "directory" then
+            name, hl = MiniIcons.get("directory", node.name, { default = true })
+          elseif node.type == "file" then
+            name, hl = MiniIcons.get("file", node.name)
+          end
+          icon.text = name or icon.text
+          icon.highlight = hl or icon.highlight
+        end,
+      },
+      file_size = { enabled = false },
+      last_modified = { enabled = false },
+      type = { enabled = false },
+    },
+
     filesystem = {
       bind_to_cwd = false,
       follow_current_file = { enabled = true },
@@ -105,6 +138,13 @@ return {
       filtered_items = {
         -- snacks explorer memakai hidden = true, ignored = true
         visible = true,
+      },
+      nesting_rules = {
+        ["Cargo.toml"] = { "Cargo.lock" },
+        ["package.json"] = { "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb" },
+        ["pyproject.toml"] = { "poetry.lock", "uv.lock", "pdm.lock" },
+        ["tsconfig.json"] = { "tsconfig.*.json" },
+        [".env"] = { ".env.*" },
       },
     },
     window = {
