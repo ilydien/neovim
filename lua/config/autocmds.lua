@@ -33,6 +33,13 @@ local function user_highlights()
 
   -- Garis pemisah tree tidak terlihat
   vim.api.nvim_set_hl(0, "NeoTreeWinSeparator", { fg = "none", bg = "none" })
+
+  -- Statusline transparan: area kosong di tengah bar tidak berwarna.
+  -- Dijadwalkan agar berjalan setelah tema/lualine men-set highlight-nya.
+  vim.schedule(function()
+    transparent_bg("StatusLine")
+    transparent_bg("StatusLineNC")
+  end)
 end
 
 vim.api.nvim_create_autocmd("ColorScheme", {
