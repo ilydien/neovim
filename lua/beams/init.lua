@@ -20,7 +20,7 @@ local function log(fmt, ...)
   end
   local f = io.open(path, "a")
   if f then
-    f:write(string.format(fmt, ...) .. "\n")
+    f:write(string.format("[%.0f] ", uv.hrtime() / 1e6) .. string.format(fmt, ...) .. "\n")
     f:close()
   end
 end
@@ -98,11 +98,16 @@ end
 
 M._decode = load_data -- untuk pengujian headless
 
+local hl_cache = {}
+
 local function hl_name(color_index, colors)
-  local name = "BeamsFG" .. color_index
-  if vim.fn.hlexists(name) == 0 then
-    vim.api.nvim_set_hl(0, name, { fg = colors[color_index] })
+  local name = hl_cache[color_index]
+  if name then
+    return name
   end
+  name = "BeamsFG" .. color_index
+  vim.api.nvim_set_hl(0, name, { fg = colors[color_index] })
+  hl_cache[color_index] = name
   return name
 end
 
@@ -361,6 +366,32 @@ function M.play()
   local idle_interval = math.max(1, math.floor(1000 / math.max(data.idle_fps, 1)))
   local idle = vim.g.beams_idle ~= false
 
+  local intro_dur = data.loop_from / math.max(data.fps, 1) * 1000
+  local idle_frames = math.max(1, data.frames - data.loop_from)
+
+  -- Frame ditentukan dari waktu berjalan, bukan hitungan tick, supaya stall
+  -- membuat animasi melompat (skip) alih-alih melambat dan menumpuk drift.
+  --- Waktu absolut (ms sejak start) untuk frame berikutnya setelah `elapsed`.
+  local function next_time(elapsed)
+    if elapsed < intro_dur then
+      local n = math.floor(elapsed * data.fps / 1000) + 1
+      return n / data.fps * 1000
+    end
+    local n = math.floor((elapsed - intro_dur) * data.idle_fps / 1000) + 1
+    return intro_dur + n / data.idle_fps * 1000
+  end
+
+  local function target_frame(elapsed)
+    if elapsed < intro_dur then
+      return math.min(data.loop_from - 1, math.floor(elapsed * data.fps / 1000))
+    end
+    if not idle then
+      return nil
+    end
+    local idx = math.floor((elapsed - intro_dur) * data.idle_fps / 1000) % idle_frames
+    return data.loop_from + idx
+  end
+
   local state = {
     buf = dash_buf,
     row = row,
@@ -371,6 +402,10 @@ function M.play()
     timer = uv.new_timer(),
     frame = -1,
   }
+  for i = 1, #data.colors do
+    hl_name(i, data.colors)
+  end
+
   active = state
 
   local tick
@@ -457,6 +492,7 @@ function M.play()
       return
     end
     state.paused = true
+    state.paused_at = uv.hrtime() / 1e6
     state.timer:stop()
   end
 
@@ -469,8 +505,14 @@ function M.play()
       return
     end
     state.paused = false
+    if state.paused_at then
+      state.started_at = state.started_at + (uv.hrtime() / 1e6 - state.paused_at)
+      state.paused_at = nil
+    end
     redraw()
-    schedule(state.frame < data.loop_from and intro_interval or idle_interval)
+    local elapsed = uv.hrtime() / 1e6 - state.started_at
+    local delay = math.ceil(next_time(elapsed) - elapsed)
+    schedule(delay < 1 and 1 or delay)
   end
 
   state.refresh = function()
@@ -510,38 +552,47 @@ function M.play()
       end
     end
 
-    local f = state.frame + 1
-    if f >= data.frames then
-      if idle then
-        f = data.loop_from
-        -- State render itu persisten: tanpa rewind, keyframe lama tidak
-        -- diterapkan lagi dan animasi membeku setelah putaran pertama.
+    local now = uv.hrtime() / 1e6
+    local elapsed = now - state.started_at
+    local f = target_frame(elapsed)
+    if not f then
+      stop(true)
+      return
+    end
+
+    if f ~= state.frame then
+      if f < state.frame then
+        -- Loop: state render persisten harus di-rewind.
         for i = 1, data.cols * data.rows do
           cursors[i] = 0
           glyph_at[i] = 0
           color_at[i] = 0
         end
         log("loop idle dari frame %d", f)
-      else
-        stop(true)
-        return
       end
-    end
-    if f == data.loop_from and not state.idle_logged then
-      state.idle_logged = true
-      log("masuk fase idle")
+      if f == data.loop_from and not state.idle_logged then
+        state.idle_logged = true
+        log("masuk fase idle")
+      end
+      local _, first = render(data, f, cursors, glyph_at, color_at, dash_buf, ns, row, pad)
+      state.last_line = first
+      state.frame = f
     end
 
-    local _, first = render(data, f, cursors, glyph_at, color_at, dash_buf, ns, row, pad)
-    state.last_line = first
-    state.frame = f
-    schedule(f < data.loop_from and intro_interval or idle_interval)
+    local delay = math.ceil(next_time(elapsed) - elapsed)
+    if delay < 1 then
+      delay = 1
+    end
+    state.timer:stop()
+    state.timer:start(delay, 0, vim.schedule_wrap(tick))
   end
 
   log("mulai: %dx%d intro=%d idle=%s pad=%d row=%d", data.cols, data.rows, data.loop_from, tostring(idle), pad_cols, row)
+  -- Render frame 0 seketika: teks statis dari snacks tidak sempat terlihat.
   local _, first = render(data, 0, cursors, glyph_at, color_at, dash_buf, ns, row, pad)
   state.last_line = first
   state.frame = 0
+  state.started_at = uv.hrtime() / 1e6
   schedule(intro_interval)
 end
 
